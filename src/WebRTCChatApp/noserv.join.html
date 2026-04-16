@@ -2,73 +2,164 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title> JOIN WebRTC channel </title>
+  <title>Join WebRTC Channel</title>
   <link href="noserv.css" rel="stylesheet">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.1.1/jquery.min.js"></script>
 </head>
 <body>
-<h2>  JOIN WebRTC channel  <span id="status"> init </span> </h2>
-<h3> 2.GET Offer's SDP</h3>
-<textarea id="creater-sdp" placeholder="HERE COPY & PASTE [1.CREATE Offer's SDP]"></textarea>
-<h3> 3.CREATE Participant'S SDP <button id="create">CREATE</button> </h3>
-<textarea id="joiner-sdp"></textarea>
-<h3> CHAT </h3>
-<div id="chat">
-  <div id="chat-screen-wp">
-    <div id="chat-screen"></div>
-  </div>
-  <div id="ct"><input id="msg" disabled><button id="send" disabled>send</button></div>
-</div>
-<script>
-//var server       = { urls: "stun:stun.l.google.com:19302" };
-var sdpConstraints = { optional: [{RtpDataChannels: true}]  };
-var pc = new RTCPeerConnection(null);
-var dc;
+  <h2>
+    Participant / Receiver
+    <span id="status">init</span>
+  </h2>
 
-pc.ondatachannel  = function(e) {dc = e.channel; dcInit(dc)};
+  <div class="section">
+    <div class="label-line">
+      <strong>2. Paste Offer SDP</strong>
+    </div>
+    <textarea id="creater-sdp" placeholder="Paste the creator offer SDP here"></textarea>
+  </div>
+
+  <div class="section">
+    <div class="label-line">
+      <strong>3. Create Participant SDP</strong>
+      <button id="create" class="small-btn">Create answer</button>
+    </div>
+    <textarea id="joiner-sdp"></textarea>
+  </div>
+
+  <div class="section">
+    <h3>Received image</h3>
+    <div class="media-block">
+      <img id="remoteImage" alt="Incoming frames will appear here">
+      <div class="note">
+        This page updates the image only when a message arrives in <code>dc.onmessage</code>.
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h3>Chat</h3>
+    <div id="chat-screen-wp">
+      <div id="chat-screen"></div>
+    </div>
+    <div id="ct">
+      <input id="msg" disabled placeholder="Type text to send through DataChannel">
+      <button id="send" disabled>Send</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <h3>Transfer log</h3>
+    <div id="log-screen-wp">
+      <div id="log-screen"></div>
+    </div>
+  </div>
+
+<script>
+var pc = new RTCPeerConnection({
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" }
+  ]
+});
+
+var dc;
+var remoteImage = document.getElementById("remoteImage");
+
+pc.ondatachannel = function(e) {
+  dc = e.channel;
+  dcInit(dc);
+  logEvent("DataChannel received from creator");
+};
+
 pc.onicecandidate = function(e) {
   if (e.candidate) return;
   $("#joiner-sdp").val(JSON.stringify(pc.localDescription));
-};
-pc.oniceconnectionstatechange = function(e) {
-  var state = pc.iceConnectionState
-  $('#status').html(state);
-  if (state == "connected") $("#msg, #send").attr("disabled", false);
+  logEvent("Answer SDP generated");
 };
 
-function dcInit(dc) {
-  dc.onopen    = function()  {$("textarea").attr("disabled",true);addMSG("CONNECTED!", "info")};
-  dc.onmessage = function(e) {if (e.data) addMSG(e.data, "other");}
+pc.oniceconnectionstatechange = function() {
+  var state = pc.iceConnectionState;
+  $("#status").text(state);
+  logEvent("ICE state: " + state);
+
+  if (state === "connected" || state === "completed") {
+    $("#msg, #send").attr("disabled", false);
+  }
+};
+
+function dcInit(channel) {
+  channel.onopen = function() {
+    $("textarea").attr("disabled", true);
+    addMSG("CONNECTED!", "info");
+    logEvent("DataChannel opened");
+  };
+
+  channel.onclose = function() {
+    logEvent("DataChannel closed");
+  };
+
+  channel.onmessage = function(e) {
+    if (!e.data) return;
+
+    if (typeof e.data === "string" && e.data.indexOf("IMG:") === 0) {
+      remoteImage.src = "";
+      remoteImage.src = e.data.substring(4);
+      logEvent("Image received via DataChannel");
+    } else if (typeof e.data === "string" && e.data.indexOf("TXT:") === 0) {
+      var text = e.data.substring(4);
+      addMSG(text, "other");
+      logEvent("Text received via DataChannel");
+    } else {
+      logEvent("Unknown data received");
+    }
+  };
 }
 
 function createAnswerSDP() {
-  var offerDesc = new RTCSessionDescription(JSON.parse($("#creater-sdp").val()));
-  pc.setRemoteDescription(offerDesc)
-  pc.createAnswer(function (answerDesc) {
-    pc.setLocalDescription(answerDesc)
-  }, function () {console.warn("Couldn't create offer")},
-  sdpConstraints);
-};
+  try {
+    var offerDesc = new RTCSessionDescription(JSON.parse($("#creater-sdp").val()));
+    pc.setRemoteDescription(offerDesc).then(function() {
+      return pc.createAnswer();
+    }).then(function(answerDesc) {
+      return pc.setLocalDescription(answerDesc);
+    }).catch(function(err) {
+      alert("Could not create answer: " + err.message);
+    });
 
-var sendMSG = function() {
-  var value = $("#msg").val();
-  if (value) {
-    dc.send(value);
-    addMSG(value, "me");
-    $("#msg").val('');
+    logEvent("Offer SDP set as remote description");
+  } catch (err) {
+    alert("Invalid creator SDP: " + err.message);
   }
 }
 
-var addMSG = function(msg, who) {
+function addMSG(msg, who) {
   var wrap = $("<div>").addClass("wrap").appendTo($("#chat-screen"));
-  var div  = $("<div>").addClass(who).appendTo(wrap);
+  var div = $("<div>").addClass(who).appendTo(wrap);
   $("<span>").html(who).addClass("who").appendTo(div);
-  $("<span>").html(msg).addClass("msg").appendTo(div);
-  $("#chat-screen-wp").scrollTop($("#chat-screen").height());
+  $("<span>").text(msg).addClass("msg").appendTo(div);
+  $("#chat-screen-wp").scrollTop($("#chat-screen")[0].scrollHeight);
+}
+
+function logEvent(msg) {
+  var wrap = $("<div>").addClass("wrap").appendTo($("#log-screen"));
+  $("<div>").addClass("log").text(new Date().toLocaleTimeString() + " — " + msg).appendTo(wrap);
+  $("#log-screen-wp").scrollTop($("#log-screen")[0].scrollHeight);
+}
+
+function sendMSG() {
+  var value = $("#msg").val();
+  if (!value || !dc || dc.readyState !== "open") return;
+
+  dc.send("TXT:" + value);
+  addMSG(value, "me");
+  logEvent("Text sent via DataChannel");
+  $("#msg").val("");
 }
 
 $("#create").click(createAnswerSDP);
-$("#msg").keypress(function(e) {if(e.which == 13) {sendMSG()}});
+$("#msg").keypress(function(e) {
+  if (e.which == 13) sendMSG();
+});
 $("#send").click(sendMSG);
 </script>
 </body>

@@ -34,3 +34,6 @@ Option B:
 The general requirements for option A & B.
   - Test application on at least two browsers and specify in README.md which version and browser it was.
   - To pass this lab, you have to fully complete an option.  
+
+  Išbandyti ir veikia: Google Chrome Version 145.0.7632.116 (Official Build) (64-bit) Microsoft Edge Version 145.0.3800.70 (Official build) (64-bit)
+

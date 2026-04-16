@@ -2,76 +2,229 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title> CREATE WebRTC channel </title>
+  <title>Create WebRTC Channel</title>
   <link href="noserv.css" rel="stylesheet">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.1.1/jquery.min.js"></script>
 </head>
 <body>
-<h2> CREATE WebRTC channel <span id="status"> init </span></h2>
-<h3> 1.CREATE Offer's SDP </h3>
-<textarea id="creater-sdp"></textarea>
-<h3> 4.GET Participant's SDP <button id="start">start</button></h3>
-<textarea id="joiner-sdp" placeholder="HERE COPY AND PASTE [3.Participant'S SDP]"></textarea>
-<h3> CHAT </h3>
-<div id="chat">
-  <div id="chat-screen-wp">
-    <div id="chat-screen"></div>
+  <h2>
+    Creator / Sender
+    <span id="status">init</span>
+  </h2>
+
+  <div class="section">
+    <div class="label-line">
+      <strong>1. Create Offer SDP</strong>
+    </div>
+    <textarea id="creater-sdp"></textarea>
   </div>
-  <div id="ct"><input id="msg" disabled><button id="send" disabled>send</button></div>
-</div>
+
+  <div class="section">
+    <div class="label-line">
+      <strong>4. Paste Participant SDP and start</strong>
+      <button id="start" class="small-btn">Start connection</button>
+    </div>
+    <textarea id="joiner-sdp" placeholder="Paste the participant SDP here"></textarea>
+  </div>
+
+  <div class="section">
+    <h3>Camera sender</h3>
+    <div class="media-block">
+      <video id="localVideo" autoplay playsinline muted></video>
+      <canvas id="captureCanvas" width="160" height="120" style="display:none;"></canvas>
+      <div class="media-controls">
+        <button id="start-camera">Start camera</button>
+        <button id="start-stream" disabled>Start sending images</button>
+        <button id="stop-stream" disabled>Stop sending images</button>
+      </div>
+      <div class="note">
+        This page captures camera frames, converts them to base64 JPEG, and sends them through WebRTC DataChannel.
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h3>Chat</h3>
+    <div id="chat-screen-wp">
+      <div id="chat-screen"></div>
+    </div>
+    <div id="ct">
+      <input id="msg" disabled placeholder="Type text to send through DataChannel">
+      <button id="send" disabled>Send</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <h3>Transfer log</h3>
+    <div id="log-screen-wp">
+      <div id="log-screen"></div>
+    </div>
+  </div>
+
 <script>
-//var server       = { urls: "stun:stun.l.google.com:19302" };
-var sdpConstraints = { optional: [{RtpDataChannels: true}]  };
-var pc = new RTCPeerConnection(null);
+var pc = new RTCPeerConnection({
+  iceServers: [
+    { urls: "stun:stun.l.google.com:19302" }
+  ]
+});
+
 var dc;
+var localVideo = document.getElementById("localVideo");
+var captureCanvas = document.getElementById("captureCanvas");
+var captureCtx = captureCanvas.getContext("2d");
+var localStream = null;
+var streamInterval = null;
 
-pc.oniceconnectionstatechange = function(e) {
+pc.oniceconnectionstatechange = function() {
   var state = pc.iceConnectionState;
-  $('#status').html(state);
-  if (state == "connected") $("#msg, #send").attr("disabled", false);
-};
-pc.onicecandidate = function(e) {
-  if (e.candidate) return;
-  $("#creater-sdp").val(JSON.stringify(pc.localDescription));
-}
+  $("#status").text(state);
+  logEvent("ICE state: " + state);
 
-function createOfferSDP() {
-  dc = pc.createDataChannel("chat");
-  pc.createOffer().then(function(e) {
-    pc.setLocalDescription(e)
-  });
-  dc.onopen = function(){$("textarea").attr("disabled",true);addMSG("CONNECTED!", "info")};
-  dc.onmessage = function(e) {
-    if (e.data) addMSG(e.data, "other");
+  if (state === "connected" || state === "completed") {
+    $("#msg, #send").attr("disabled", false);
+    if (localStream) {
+      $("#start-stream").attr("disabled", false);
+    }
   }
 };
 
-function start() {
-  var answerSDP = $('#joiner-sdp').val()
-  var answerDesc = new RTCSessionDescription(JSON.parse(answerSDP));
-  pc.setRemoteDescription(answerDesc);
+pc.onicecandidate = function(e) {
+  if (e.candidate) return;
+  $("#creater-sdp").val(JSON.stringify(pc.localDescription));
+  logEvent("Offer SDP generated");
+};
+
+function createOfferSDP() {
+  dc = pc.createDataChannel("chat-images");
+
+  dc.onopen = function() {
+    $("textarea").attr("disabled", true);
+    addMSG("CONNECTED!", "info");
+    logEvent("DataChannel opened");
+    if (localStream) {
+      $("#start-stream").attr("disabled", false);
+    }
+  };
+
+  dc.onclose = function() {
+    logEvent("DataChannel closed");
+  };
+
+  dc.onmessage = function(e) {
+    if (!e.data) return;
+
+    if (typeof e.data === "string" && e.data.indexOf("TXT:") === 0) {
+      var text = e.data.substring(4);
+      addMSG(text, "other");
+      logEvent("Text received via DataChannel");
+    }
+  };
+
+  pc.createOffer().then(function(desc) {
+    return pc.setLocalDescription(desc);
+  }).catch(function(err) {
+    alert("Offer creation failed: " + err.message);
+  });
 }
 
-var addMSG = function(msg, who) {
+function start() {
+  try {
+    var answerSDP = $("#joiner-sdp").val();
+    var answerDesc = new RTCSessionDescription(JSON.parse(answerSDP));
+    pc.setRemoteDescription(answerDesc);
+    logEvent("Participant SDP set as remote description");
+  } catch (err) {
+    alert("Invalid participant SDP: " + err.message);
+  }
+}
+
+async function startCamera() {
+  try {
+    localStream = await navigator.mediaDevices.getUserMedia({
+      video: true,
+      audio: false
+    });
+    localVideo.srcObject = localStream;
+    logEvent("Camera started");
+
+    if (dc && dc.readyState === "open") {
+      $("#start-stream").attr("disabled", false);
+    }
+  } catch (err) {
+    alert("Could not access camera: " + err.message);
+  }
+}
+
+function startImageStreaming() {
+  if (!localStream || !dc || dc.readyState !== "open") return;
+
+  $("#start-stream").attr("disabled", true);
+  $("#stop-stream").attr("disabled", false);
+  logEvent("Image sending started");
+
+  streamInterval = setInterval(function() {
+    if (!localVideo.videoWidth || !localVideo.videoHeight) return;
+
+    captureCanvas.width = 160;
+    captureCanvas.height = 120;
+    captureCtx.drawImage(localVideo, 0, 0, captureCanvas.width, captureCanvas.height);
+
+    var dataUrl = captureCanvas.toDataURL("image/jpeg", 0.3);
+
+    try {
+      if (dc.bufferedAmount < 500000) {
+        dc.send("IMG:" + dataUrl);
+        logEvent("Image frame sent via DataChannel");
+      }
+    } catch (e) {
+      console.warn("Image send failed", e);
+    }
+  }, 700);
+}
+
+function stopImageStreaming() {
+  if (streamInterval) {
+    clearInterval(streamInterval);
+    streamInterval = null;
+  }
+  $("#start-stream").attr("disabled", false);
+  $("#stop-stream").attr("disabled", true);
+  logEvent("Image sending stopped");
+}
+
+function addMSG(msg, who) {
   var wrap = $("<div>").addClass("wrap").appendTo($("#chat-screen"));
-  var div  = $("<div>").addClass(who).appendTo(wrap);
+  var div = $("<div>").addClass(who).appendTo(wrap);
   $("<span>").html(who).addClass("who").appendTo(div);
-  $("<span>").html(msg).addClass("msg").appendTo(div);
-  $("#chat-screen-wp").scrollTop($("#chat-screen").height());
+  $("<span>").text(msg).addClass("msg").appendTo(div);
+  $("#chat-screen-wp").scrollTop($("#chat-screen")[0].scrollHeight);
+}
+
+function logEvent(msg) {
+  var wrap = $("<div>").addClass("wrap").appendTo($("#log-screen"));
+  $("<div>").addClass("log").text(new Date().toLocaleTimeString() + " — " + msg).appendTo(wrap);
+  $("#log-screen-wp").scrollTop($("#log-screen")[0].scrollHeight);
+}
+
+function sendMSG() {
+  var value = $("#msg").val();
+  if (!value || !dc || dc.readyState !== "open") return;
+
+  dc.send("TXT:" + value);
+  addMSG(value, "me");
+  logEvent("Text sent via DataChannel");
+  $("#msg").val("");
 }
 
 createOfferSDP();
 
-var sendMSG = function() {
-  var value = $("#msg").val();
-  if (value) {
-    dc.send(value);
-    addMSG(value, "me");
-    $("#msg").val('');
-  }
-}
-$("#start").click(function(){start();});
-$("#msg").keypress(function(e) {if(e.which == 13) {sendMSG()}});
+$("#start").click(start);
+$("#start-camera").click(startCamera);
+$("#start-stream").click(startImageStreaming);
+$("#stop-stream").click(stopImageStreaming);
+$("#msg").keypress(function(e) {
+  if (e.which == 13) sendMSG();
+});
 $("#send").click(sendMSG);
 </script>
 </body>
